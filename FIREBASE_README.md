@@ -1,5 +1,17 @@
 # Firebase とこのアプリの関係
 
+## 編集元と公開ファイル
+
+アプリ本体は `public/index.html` です。旧編集パス `new-check-master.jsx` は
+このファイルへのシンボリックリンクなので、どちらのパスから編集しても同じ実体が更新されます。
+通常ファイルのコピーへ置き換えないでください。
+
+ローカル確認は `python3 -m http.server 8898 --directory public`、公開は
+`bash deploy.sh` で行います。公開前にリンクが維持されていることをチェックします。
+
+2026-10-23に公開用の実装へ統一し、旧ファイルだけに残っていたCSV大量取込の
+分割保存を統合しました。従業員の貼り付け取込でも、有効行数を正しく数えて保存します。
+
 ## 1. 全体像
 
 ```
@@ -97,3 +109,22 @@ Firestore
   「データID」が正しく、そのパスにデータがあり、かつ Firestore ルールで読み取りが許可されていること。
 
 「何も表示されない」ときは、まず **データID** と **Firestore の artifacts 以下の構造** を上記の手順で確認してください。
+
+---
+
+## 発注側データベースへの同時書き込み（2026-11-15 追加）
+
+従業員（employees）と店舗（stores）は、発注側のアプリ（日販廃棄・単品取組・デイリー発注）も
+読むため、この画面で追加・編集・削除・一括登録をすると、`hattyuu-kanri-app-test` の
+同じパス（`artifacts/general-master-data/public/data/...`）にも書き込みます。
+Data ID が `general-master-data` のときだけ働きます。
+
+- 内部ID は2つのデータベースで別です。ニューチェック側の各ドキュメントの `hattyuuId` に、
+  発注側の相手の内部IDを記録しています。新しく追加した登録は、両方で同じ内部IDになります。
+- 項目の違いは `toHattyuuData()` で吸収します（フリガナは `lastName_kana`→`lastNameKana` で
+  ひらがなに、時給は数値→文字列。`supervisorIds` などニューチェック側だけの項目は送りません）。
+- `hattyuuSync: false` の登録は発注側へ書きません。`archivedDuplicate: true` の登録は
+  「重複削除」の対象になりません（勤務記録がぶら下がっている古い登録を残すため）。
+- 発注側への保存だけ失敗した場合は画面に知らせます。「発注側と照合」ボタンで食い違いを
+  一覧し、ニューチェック側の内容で発注側を揃えられます。
+- テスト: `node --test tests/csv-import.test.cjs tests/hattyuu-sync.test.cjs`

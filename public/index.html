@@ -76,6 +76,10 @@
                     </div>
                     <div id="fetch-result-summary" class="mt-2 text-xs text-gray-400 max-w-md"></div>
                     <button type="button" id="reload-data-btn" class="mt-2 text-sm text-cyan-400 hover:text-cyan-300 underline">データを再読み込み</button>
+                    <div class="mt-2 text-xs text-gray-400">
+                        従業員と店舗は、保存すると発注側のデータベースにも同時に書き込まれます。
+                        <button type="button" id="check-hattyuu-sync-btn" class="ml-1 text-sm text-cyan-400 hover:text-cyan-300 underline">発注側と照合</button>
+                    </div>
                     <div class="flex gap-2 mt-4">
                         <button id="show-employee-list-modal-btn" class="text-sm bg-blue-600 hover:bg-blue-700 text-white font-semibold py-2 px-4 rounded-lg transition">
                             従業員リスト管理
@@ -564,6 +568,175 @@
         const app = initializeApp(firebaseConfig);
         const auth = getAuth(app);
         const db = getFirestore(app);
+
+        // --- 発注側（hattyuu-kanri-app-test）への同時書き込み ---
+        // 従業員と店舗は、ニューチェック側と発注側の両方のアプリが読むため、
+        // この画面で保存したら両方のデータベースへ書き込む。内部IDは双方で別なので、
+        // ニューチェック側の各ドキュメントに持たせた hattyuuId で相手を特定する。
+        const hattyuuConfig = {
+            apiKey: "AIzaSyC4TIW_bxuU0mGpSx79ZPpaRptD5K2Db6E",
+            authDomain: "hattyuu-kanri-app-test.firebaseapp.com",
+            projectId: "hattyuu-kanri-app-test",
+            storageBucket: "hattyuu-kanri-app-test.firebasestorage.app",
+            messagingSenderId: "1067476817134",
+            appId: "1:1067476817134:web:db4ef98b92796f89634fff"
+        };
+        const hattyuuApp = initializeApp(hattyuuConfig, 'hattyuu');
+        const hattyuuDb = getFirestore(hattyuuApp);
+        const HATTYUU_DATA_ID = 'general-master-data';
+        const HATTYUU_SYNC_COLLECTIONS = ['employees', 'stores'];
+        const HATTYUU_STRING_FIELDS = {
+            employees: ['lastName', 'firstName', 'nickname', 'email', 'employeeId', 'pincode', 'retirementDate', 'store', 'role'],
+            stores: ['name', 'address', 'phone']
+        };
+
+        function hattyuuSyncEnabled(colName) {
+            return APP_ID === HATTYUU_DATA_ID && HATTYUU_SYNC_COLLECTIONS.includes(colName);
+        }
+
+        function hattyuuCol(colName) {
+            return collection(hattyuuDb, 'artifacts', HATTYUU_DATA_ID, 'public', 'data', colName);
+        }
+
+        // 発注側のフリガナはひらがなで持っている（ニューチェック側はカタカナ）
+        function kataToHira(str) {
+            return String(str ?? '').replace(/[\u30a1-\u30f6]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0x60));
+        }
+
+        /** ニューチェック側の項目を発注側の項目名・型に直す。渡された項目だけを返す */
+        function toHattyuuData(colName, data) {
+            const out = {};
+            (HATTYUU_STRING_FIELDS[colName] || []).forEach(k => {
+                if (data[k] !== undefined) out[k] = data[k] === null ? '' : String(data[k]);
+            });
+            if (colName === 'employees') {
+                if (data.hourly_wage !== undefined) out.hourly_wage = (data.hourly_wage === null || data.hourly_wage === '') ? '' : String(data.hourly_wage);
+                if (data.lastName_kana !== undefined) out.lastNameKana = kataToHira(data.lastName_kana);
+                if (data.firstName_kana !== undefined) out.firstNameKana = kataToHira(data.firstName_kana);
+            }
+            return out;
+        }
+
+        async function loadHattyuuItems(colName) {
+            const snap = await getDocs(hattyuuCol(colName));
+            return snap.docs.map(d => ({ id: d.id, ...d.data() }));
+        }
+
+        /**
+         * 発注側の相手の内部IDを返す。
+         * 文字列=相手あり / null=同期しない登録（hattyuuSync:false）/ undefined=相手が見つからない
+         */
+        async function resolveHattyuuId(colName, item, hattyuuItems) {
+            if (item.hattyuuSync === false) return null;
+            if (item.hattyuuId) return item.hattyuuId;
+            const key = colName === 'employees' ? 'employeeId' : 'name';
+            const value = String(item[key] ?? '').trim();
+            if (!value) return undefined;
+            const list = hattyuuItems || await loadHattyuuItems(colName);
+            const hits = list.filter(x => String(x[key] ?? '').trim() === value);
+            if (hits.length > 1) throw new Error(`発注側に同じ${key === 'employeeId' ? '社員番号' : '名称'}の登録が複数あります（${value}）`);
+            return hits.length === 1 ? hits[0].id : undefined;
+        }
+
+        async function hattyuuCreate(colName, id, data) {
+            await setDoc(doc(hattyuuCol(colName), id), { ...toHattyuuData(colName, data), createdAt: serverTimestamp() });
+        }
+
+        /** item: ニューチェック側の現在の登録、payload: 今回変えた項目 */
+        async function hattyuuUpdate(colName, item, payload) {
+            const hid = await resolveHattyuuId(colName, item);
+            if (hid === null) return 'skip';
+            if (hid === undefined) {
+                // 発注側に相手がいない登録は、ニューチェック側と同じ内部IDで作る
+                await hattyuuCreate(colName, item.id, { ...item, ...payload });
+                await updateDoc(doc(collections[colName], item.id), { hattyuuId: item.id });
+                return 'created';
+            }
+            await setDoc(doc(hattyuuCol(colName), hid), toHattyuuData(colName, payload), { merge: true });
+            if (!item.hattyuuId) await updateDoc(doc(collections[colName], item.id), { hattyuuId: hid });
+            return 'updated';
+        }
+
+        async function hattyuuDelete(colName, item) {
+            const hid = await resolveHattyuuId(colName, item);
+            if (hid) await deleteDoc(doc(hattyuuCol(colName), hid));
+        }
+
+        function hattyuuFailAlert(err) {
+            console.error('発注側への保存に失敗', err);
+            alert('ニューチェック側には保存しましたが、発注側への保存に失敗しました。\n通信を確認してから「発注側と照合」を押して、発注側を揃えてください。\n\n' + (err && err.message ? err.message : ''));
+        }
+
+        const normalizeForCompare = (v) => String(v ?? '').normalize('NFKC').replace(/\s+/g, ' ').trim();
+
+        /** 2つのデータベースの従業員・店舗を突き合わせ、食い違いを返す */
+        async function findHattyuuDiffs() {
+            const result = { mismatched: [], missing: [], hattyuuOnly: [] };
+            for (const colName of HATTYUU_SYNC_COLLECTIONS) {
+                const ncItems = (await getDocs(collections[colName])).docs.map(d => ({ id: d.id, ...d.data() }));
+                const hItems = await loadHattyuuItems(colName);
+                const hById = new Map(hItems.map(x => [x.id, x]));
+                const linked = new Set();
+                const labelOf = (x) => colName === 'employees' ? `${x.lastName || ''} ${x.firstName || ''}`.trim() : (x.name || '');
+                for (const item of ncItems) {
+                    const hid = await resolveHattyuuId(colName, item, hItems);
+                    if (hid === null) continue;
+                    const target = hid ? hById.get(hid) : null;
+                    if (!target) { result.missing.push({ colName, item, label: labelOf(item) }); continue; }
+                    linked.add(hid);
+                    const want = toHattyuuData(colName, colName === 'employees'
+                        ? { lastName: '', firstName: '', nickname: '', email: '', employeeId: '', pincode: '', retirementDate: '', store: '', role: '', hourly_wage: '', lastName_kana: '', firstName_kana: '', ...item }
+                        : { name: '', ...item });
+                    const fields = Object.keys(want).filter(k => normalizeForCompare(want[k]) !== normalizeForCompare(target[k]));
+                    if (fields.length || !item.hattyuuId) result.mismatched.push({ colName, item, hid, fields, label: labelOf(item) });
+                }
+                hItems.filter(x => !linked.has(x.id)).forEach(x => result.hattyuuOnly.push({ colName, label: labelOf(x) }));
+            }
+            return result;
+        }
+
+        async function checkHattyuuSync() {
+            if (APP_ID !== HATTYUU_DATA_ID) { alert('Data ID が general-master-data のときだけ照合できます。'); return; }
+            const btn = document.getElementById('check-hattyuu-sync-btn');
+            const original = btn ? btn.textContent : '';
+            if (btn) { btn.textContent = '照合中...'; btn.disabled = true; }
+            try {
+                const diffs = await findHattyuuDiffs();
+                const real = diffs.mismatched.filter(d => d.fields.length);
+                const fieldLabel = { lastName: '姓', firstName: '名', lastNameKana: '姓のフリガナ', firstNameKana: '名のフリガナ', nickname: 'ニックネーム', email: 'メール', employeeId: '社員番号', pincode: 'PIN', retirementDate: '退職日', store: '店舗', role: '役職', hourly_wage: '時給', name: '名称', address: '住所', phone: '電話番号' };
+                const names = (list) => list.slice(0, 10).map(d => `・${d.label}${d.fields && d.fields.length ? '（' + d.fields.map(f => fieldLabel[f] || f).join('、') + '）' : ''}`).join('\n') + (list.length > 10 ? `\n ほか${list.length - 10}件` : '');
+                let msg = `発注側との照合結果\n\n内容が違う: ${real.length}件\n発注側に無い: ${diffs.missing.length}件\n発注側にだけある: ${diffs.hattyuuOnly.length}件`;
+                if (real.length) msg += `\n\n【内容が違う】\n${names(real)}`;
+                if (diffs.missing.length) msg += `\n\n【発注側に無い】\n${names(diffs.missing)}`;
+                if (diffs.hattyuuOnly.length) msg += `\n\n【発注側にだけある（この画面では直しません）】\n${names(diffs.hattyuuOnly)}`;
+                const todo = diffs.mismatched.length + diffs.missing.length;
+                if (real.length + diffs.missing.length === 0) {
+                    // 紐づけだけ未記録の分は、確認なしで記録しておく
+                    for (const d of diffs.mismatched) await updateDoc(doc(collections[d.colName], d.item.id), { hattyuuId: d.hid });
+                    alert(msg + '\n\n2つのデータベースの内容は一致しています。');
+                    return;
+                }
+                if (!confirm(msg + `\n\nニューチェック側の内容で、発注側の${todo}件を揃えますか？`)) return;
+                for (const d of diffs.mismatched) {
+                    const payload = {};
+                    const full = toHattyuuData(d.colName, d.item);
+                    d.fields.forEach(k => { payload[k] = full[k] ?? ''; });
+                    if (Object.keys(payload).length) await setDoc(doc(hattyuuCol(d.colName), d.hid), payload, { merge: true });
+                    if (!d.item.hattyuuId) await updateDoc(doc(collections[d.colName], d.item.id), { hattyuuId: d.hid });
+                }
+                for (const d of diffs.missing) {
+                    await hattyuuCreate(d.colName, d.item.id, d.item);
+                    await updateDoc(doc(collections[d.colName], d.item.id), { hattyuuId: d.item.id });
+                }
+                alert(`発注側の${todo}件を揃えました。`);
+                fetchAllData();
+            } catch (err) {
+                console.error(err);
+                alert('照合に失敗しました: ' + (err && err.message ? err.message : err));
+            } finally {
+                if (btn) { btn.textContent = original; btn.disabled = false; }
+            }
+        }
 
         // State
         let APP_ID = localStorage.getItem('checklist_master_app_id');
@@ -1154,7 +1327,14 @@
             data.createdAt = serverTimestamp();
 
             try {
-                await addDoc(collections[collectionName], data);
+                if (hattyuuSyncEnabled(collectionName)) {
+                    const newRef = doc(collections[collectionName]);
+                    data.hattyuuId = newRef.id;
+                    await setDoc(newRef, data);
+                    try { await hattyuuCreate(collectionName, newRef.id, data); } catch (err) { hattyuuFailAlert(err); }
+                } else {
+                    await addDoc(collections[collectionName], data);
+                }
                 e.target.reset();
                 // Checkbox reset
                 e.target.querySelectorAll('input[type="checkbox"]').forEach(c => c.checked = false);
@@ -1174,13 +1354,17 @@
                 if (!id || !col || !collections[col]) return;
                 const msg = col === 'genkin_vendors'
                     ? 'この業者と紐づく品目も削除します。よろしいですか？'
-                    : '削除しますか？';
+                    : (hattyuuSyncEnabled(col) ? '削除しますか？\n（発注側のデータベースからも削除されます）' : '削除しますか？');
                 if(confirm(msg)) {
                     try {
                         if (col === 'genkin_vendors') {
                             await deleteGenkinVendorCascade(id);
                         } else {
+                            const target = (masterCache[col] || []).find(i => i.id === id);
                             await deleteDoc(doc(collections[col], id));
+                            if (target && hattyuuSyncEnabled(col)) {
+                                try { await hattyuuDelete(col, target); } catch (err) { hattyuuFailAlert(err); }
+                            }
                         }
                         await fetchAllData();
                     } catch (err) {
@@ -1318,6 +1502,9 @@
                         ? stripUndefinedForFirestore(newData)
                         : newData;
                     await updateDoc(doc(collections[colName], id), payload);
+                    if (hattyuuSyncEnabled(colName)) {
+                        try { await hattyuuUpdate(colName, item, payload); } catch (err) { hattyuuFailAlert(err); }
+                    }
                     modal.classList.add('hidden');
                     fetchAllData();
                 } catch(e) { console.error(e); alert('更新失敗'); }
@@ -1383,6 +1570,30 @@
                 reader.onerror = reject;
                 reader.readAsText(file, 'UTF-8');
             });
+        }
+
+        // Firestore の1バッチ上限に余裕を持たせて分割する。
+        async function commitBatches(collectionRef, items, buildDocData, colName) {
+            const chunkSize = 450;
+            const sync = !!colName && hattyuuSyncEnabled(colName);
+            for (let i = 0; i < items.length; i += chunkSize) {
+                const batch = writeBatch(db);
+                const hattyuuBatch = sync ? writeBatch(hattyuuDb) : null;
+                items.slice(i, i + chunkSize).forEach(item => {
+                    const ref = doc(collectionRef);
+                    const data = buildDocData(item);
+                    if (sync) {
+                        // 発注側にも同じ内部IDで登録する
+                        data.hattyuuId = ref.id;
+                        hattyuuBatch.set(doc(hattyuuCol(colName), ref.id), { ...toHattyuuData(colName, data), createdAt: serverTimestamp() });
+                    }
+                    batch.set(ref, data);
+                });
+                await batch.commit();
+                if (hattyuuBatch) {
+                    try { await hattyuuBatch.commit(); } catch (err) { hattyuuFailAlert(err); }
+                }
+            }
         }
         
         function downloadCSV(csvContent, fileName) {
@@ -1462,9 +1673,8 @@
                     return;
                 }
 
-                const batch = writeBatch(db);
-                let count = 0;
-                
+                const itemsToSave = [];
+
                 data.forEach(item => {
                     const docData = {};
                     config.headers.forEach(h => {
@@ -1480,13 +1690,15 @@
                         }
                     });
                     
-                    docData.createdAt = serverTimestamp();
-                    batch.set(doc(collections[collectionName]), docData);
-                    count++;
+                    itemsToSave.push(docData);
                 });
 
+                const count = itemsToSave.length;
                 if (count > 0) {
-                    await batch.commit();
+                    await commitBatches(collections[collectionName], itemsToSave, (docData) => ({
+                        ...docData,
+                        createdAt: serverTimestamp()
+                    }), collectionName);
                     alert(`${count}件のデータをインポートしました`);
                     fetchAllData();
                 } else {
@@ -1537,6 +1749,8 @@
                 localStorage.removeItem('checklist_master_app_id');
                 location.reload();
             };
+            const checkSyncBtn = document.getElementById('check-hattyuu-sync-btn');
+            if (checkSyncBtn) checkSyncBtn.onclick = checkHattyuuSync;
             const reloadBtn = document.getElementById('reload-data-btn');
             if (reloadBtn) reloadBtn.onclick = () => { document.getElementById('status-indicator').textContent = '再取得中...'; fetchAllData().then(() => { document.getElementById('status-indicator').textContent = '接続成功'; document.getElementById('status-indicator').className = 'mt-2 text-sm text-green-400'; }); };
             
@@ -1553,8 +1767,7 @@
                     alert('登録するデータがありません。');
                     return;
                 }
-                const batch = writeBatch(db);
-                let count = 0;
+                const validRows = [];
                 let skipped = 0;
                 
                 lines.forEach(line => {
@@ -1564,12 +1777,9 @@
                         headers.forEach((h, i) => data[h] = values[i] ?? '');
                         
                         if (data.lastName && data.employeeId && data.store && data.role) {
-                            const ref = doc(collections.employees);
                             // 型変換
                             data.hourly_wage = data.hourly_wage ? parseFloat(data.hourly_wage) : null;
-                            data.createdAt = serverTimestamp();
-                            batch.set(ref, data);
-                            count++;
+                            validRows.push(data);
                         } else {
                             skipped++;
                         }
@@ -1578,12 +1788,16 @@
                     }
                 });
                 
+                const count = validRows.length;
                 if (count === 0) {
                     alert('有効なデータが見つかりませんでした。');
                     return;
                 }
                 
-                await batch.commit();
+                await commitBatches(collections.employees, validRows, (data) => ({
+                    ...data,
+                    createdAt: serverTimestamp()
+                }), 'employees');
                 if (skipped > 0) {
                     alert(`${count}件登録しました（${skipped}件は形式不正または必須項目不足でスキップ）`);
                 } else {
@@ -1652,8 +1866,11 @@
                     const seen = new Map();
                     const toDelete = [];
                     
+                    const hattyuuIdsToDelete = [];
                     snapshot.docs.forEach(docSnap => {
                         const emp = docSnap.data();
+                        // 勤務記録がぶら下がっているなど、あえて残している古い登録は消さない
+                        if (emp.archivedDuplicate) return;
                         const idKey = emp.employeeId ? `id:${emp.employeeId}` : '';
                         const nameEmailKey = (emp.lastName || emp.firstName || emp.email)
                             ? `ne:${emp.lastName || ''}|${emp.firstName || ''}|${emp.email || ''}`
@@ -1664,6 +1881,7 @@
                         
                         if (seen.has(key)) {
                             toDelete.push(docSnap.id);
+                            if (emp.hattyuuId) hattyuuIdsToDelete.push(emp.hattyuuId);
                         } else {
                             seen.set(key, docSnap.id);
                         }
@@ -1677,6 +1895,13 @@
                     const batch = writeBatch(db);
                     toDelete.forEach(id => batch.delete(doc(collections.employees, id)));
                     await batch.commit();
+                    if (hattyuuSyncEnabled('employees') && hattyuuIdsToDelete.length) {
+                        try {
+                            const hattyuuBatch = writeBatch(hattyuuDb);
+                            hattyuuIdsToDelete.forEach(id => hattyuuBatch.delete(doc(hattyuuCol('employees'), id)));
+                            await hattyuuBatch.commit();
+                        } catch (err) { hattyuuFailAlert(err); }
+                    }
                     alert(`${toDelete.length}件の重複データを削除しました。`);
                     fetchAllData();
                 } catch (error) {
