@@ -61,6 +61,11 @@
                         <span class="text-yellow-400">【修正版】</span>チェックリスト用マスター登録 アプリ
                     </h1>
                     <p class="text-gray-400 mt-2">従業員、店舗、役職、什器、作業、商品カテゴリ、イベント、習得確認などの情報を一元管理します。</p>
+                    <p class="text-sm text-gray-400 mt-1">バージョン <span id="app-version" class="font-mono text-gray-200"></span></p>
+                    <div id="app-update-notice" class="hidden mt-2 text-sm text-amber-300 bg-amber-900/30 border border-amber-600/50 rounded-lg px-3 py-2">
+                        新しいバージョン <span id="app-latest-version" class="font-mono"></span> が公開されています。
+                        <button type="button" id="app-update-reload-btn" class="ml-1 underline text-amber-200 hover:text-white">再読み込みして更新</button>
+                    </div>
                 </div>
                 <div class="text-right">
                      <div class="flex items-center gap-2 mt-2">
@@ -565,6 +570,30 @@
             measurementId: "G-63WWRYMK20"
         };
 
+        // 画面に表示するバージョン。公開する変更を入れるたびに、ここの番号と日付を上げる。
+        const APP_VERSION = '1.2.0';
+        const APP_VERSION_DATE = '2026-11-16';
+
+        function showAppVersion() {
+            document.getElementById('app-version').textContent = `${APP_VERSION}（${APP_VERSION_DATE}）`;
+        }
+
+        // 公開中のファイルを取り直して番号を比べ、開いている画面が古ければ知らせる。
+        async function checkForNewVersion() {
+            if (typeof fetch !== 'function') return;
+            try {
+                const res = await fetch(`${location.pathname}?v=${Date.now()}`, { cache: 'no-store' });
+                if (!res.ok) return;
+                const m = (await res.text()).match(/const APP_VERSION = '([^']+)'/);
+                if (!m || m[1] === APP_VERSION) return;
+                document.getElementById('app-latest-version').textContent = m[1];
+                document.getElementById('app-update-notice').classList.remove('hidden');
+                document.getElementById('app-update-reload-btn').onclick = () => location.reload();
+            } catch (err) {
+                console.warn('バージョン確認に失敗しました', err);
+            }
+        }
+
         const app = initializeApp(firebaseConfig);
         const auth = getAuth(app);
         const db = getFirestore(app);
@@ -834,6 +863,9 @@
 
         // Initialization
         async function init() {
+            showAppVersion();
+            checkForNewVersion();
+            window.addEventListener('focus', checkForNewVersion); // 開きっぱなしの画面でも、戻ってきたときに確認する
             if (!APP_ID) {
                 document.getElementById('firebase-config-modal').classList.remove('hidden');
                 document.getElementById('data-id-input').value = 'general-master-data';
@@ -1051,7 +1083,10 @@
                         <td class="px-6 py-4">${escapeHtml(emp.employeeId || '')}</td>
                         <td class="px-6 py-4">${escapeHtml(emp.store || '')}</td>
                         <td class="px-6 py-4">${escapeHtml(emp.retirementDate || '')}</td>
-                        <td class="px-6 py-4 text-center"><button class="text-red-500 hover:text-red-400 delete-btn" data-id="${escapeHtml(emp.id)}" data-col="employees">削除</button></td>
+                        <td class="px-6 py-4 text-center flex gap-2 justify-center">
+                            <button class="text-orange-400 hover:text-orange-300 edit-btn" data-id="${escapeHtml(emp.id)}" data-col="employees">編集</button>
+                            <button class="text-red-500 hover:text-red-400 delete-btn" data-id="${escapeHtml(emp.id)}" data-col="employees">削除</button>
+                        </td>
                     `;
                     retiredList.appendChild(tr);
                 } else {
