@@ -32,6 +32,18 @@
     <!-- File inputs for CSV imports -->
     <input type="file" id="master-csv-import-input" class="hidden" accept=".csv">
     <input type="file" id="employee-csv-import-input" class="hidden" accept=".csv">
+    <input type="file" id="os-import-input" class="hidden" accept=".xlsx">
+
+    <!-- ログイン画面（吹田さんの Google アカウントだけが先へ進める） -->
+    <div id="login-screen" class="fixed inset-0 bg-gray-900 flex items-center justify-center z-[90] p-4">
+        <div class="bg-gray-800 rounded-2xl shadow-2xl p-8 w-full max-w-md border border-gray-700 text-center">
+            <h1 class="text-2xl font-bold text-white">ニューチェックマスター</h1>
+            <p class="text-gray-400 mt-2 text-sm">このアプリは、管理者の Google アカウントでログインして使います。</p>
+            <button type="button" id="google-login-btn" class="hidden mt-6 w-full bg-white hover:bg-gray-100 text-gray-800 font-bold py-3 px-6 rounded-lg transition">Google でログイン</button>
+            <p id="login-message" class="mt-4 text-sm text-gray-300 min-h-[1.25rem]">確認しています…</p>
+            <p class="text-xs text-gray-500 mt-6">バージョン <span id="login-app-version" class="font-mono"></span></p>
+        </div>
+    </div>
 
     <!-- Firebase Config Modal (接続エラー時などに表示) -->
     <div id="firebase-config-modal" class="fixed inset-0 bg-black bg-opacity-90 flex items-center justify-center z-[100] hidden">
@@ -68,6 +80,10 @@
                     </div>
                 </div>
                 <div class="text-right">
+                     <div class="flex items-center justify-end gap-2 text-xs text-gray-400">
+                        <span id="login-account-display"></span>
+                        <button type="button" id="logout-btn" class="text-gray-400 hover:text-white underline">ログアウト</button>
+                    </div>
                      <div class="flex items-center gap-2 mt-2">
                         <span id="data-id-display" class="text-sm text-purple-400"></span>
                         <button type="button" id="change-data-id-btn" class="text-xs text-gray-400 hover:text-white underline">データIDを変更</button>
@@ -85,7 +101,10 @@
                         従業員と店舗は、保存すると発注側のデータベースにも同時に書き込まれます。
                         <button type="button" id="check-hattyuu-sync-btn" class="ml-1 text-sm text-cyan-400 hover:text-cyan-300 underline">発注側と照合</button>
                     </div>
-                    <div class="flex gap-2 mt-4">
+                    <div class="flex flex-wrap justify-end gap-2 mt-4">
+                        <button type="button" id="os-import-btn" class="text-sm bg-purple-600 hover:bg-purple-700 text-white font-semibold py-2 px-4 rounded-lg transition">
+                            オフィスステーションから取り込む
+                        </button>
                         <button id="show-employee-list-modal-btn" class="text-sm bg-blue-600 hover:bg-blue-700 text-white font-semibold py-2 px-4 rounded-lg transition">
                             従業員リスト管理
                         </button>
@@ -545,6 +564,19 @@
         </div>
     </div>
 
+    <!-- オフィスステーションからの取り込み（確認画面） -->
+    <div id="os-import-modal" class="fixed inset-0 bg-black bg-opacity-70 flex items-center justify-center hidden z-50 p-4">
+        <div class="bg-gray-800 rounded-2xl shadow-2xl p-6 w-full max-w-4xl border border-gray-700 max-h-[90vh] flex flex-col">
+            <h2 class="text-2xl font-semibold">オフィスステーションから取り込む</h2>
+            <p class="text-xs text-gray-400 mt-1 mb-3">内容を確かめてから「選んだ内容を反映する」を押すと、初めて書き込まれます。ファイルそのものは保存しません。</p>
+            <div id="os-import-content" class="overflow-y-auto flex-1 space-y-6 pr-1"></div>
+            <div class="flex justify-end gap-4 pt-4 border-t border-gray-700 mt-4">
+                <button type="button" id="os-import-cancel" class="bg-gray-600 hover:bg-gray-500 text-white font-bold py-2 px-6 rounded-lg transition">閉じる</button>
+                <button type="button" id="os-import-apply" class="hidden bg-purple-600 hover:bg-purple-700 disabled:opacity-50 text-white font-bold py-2 px-6 rounded-lg transition">選んだ内容を反映する</button>
+            </div>
+        </div>
+    </div>
+
     <!-- 確認ダイアログ -->
     <div id="confirm-dialog" class="fixed inset-0 bg-black bg-opacity-70 flex items-center justify-center hidden modal-transition opacity-0 z-50">
         <div class="bg-gray-800 rounded-2xl shadow-2xl p-8 w-full max-w-sm border border-gray-700 transform scale-95 modal-transition">
@@ -556,7 +588,7 @@
 
     <script type="module">
         import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js";
-        import { getAuth, signInAnonymously, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-auth.js";
+        import { getAuth, signInAnonymously, onAuthStateChanged, GoogleAuthProvider, signInWithPopup, signOut } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-auth.js";
         import { getFirestore, collection, addDoc, doc, getDoc, getDocs, setDoc, updateDoc, deleteDoc, serverTimestamp, writeBatch, query, where, orderBy } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore.js";
         
         // 正しいFirebase設定
@@ -571,11 +603,14 @@
         };
 
         // 画面に表示するバージョン。公開する変更を入れるたびに、ここの番号と日付を上げる。
-        const APP_VERSION = '1.2.0';
-        const APP_VERSION_DATE = '2026-11-16';
+        const APP_VERSION = '1.4.0';
+        const APP_VERSION_DATE = '2026-11-18';
 
         function showAppVersion() {
-            document.getElementById('app-version').textContent = `${APP_VERSION}（${APP_VERSION_DATE}）`;
+            const label = `${APP_VERSION}（${APP_VERSION_DATE}）`;
+            document.getElementById('app-version').textContent = label;
+            const onLogin = document.getElementById('login-app-version');
+            if (onLogin) onLogin.textContent = label;
         }
 
         // 公開中のファイルを取り直して番号を比べ、開いている画面が古ければ知らせる。
@@ -597,6 +632,36 @@
         const app = initializeApp(firebaseConfig);
         const auth = getAuth(app);
         const db = getFirestore(app);
+
+        // --- 非公開のデータベース（fkt-staff-private）とログイン ---
+        // 住所・生年月日・電話番号など、従業員の詳しい情報を置く場所。Firestore のルールで、
+        // 許可された Google アカウントだけが読み書きできる。この画面のログインもここで行う
+        // （ニューチェック側の認証設定は変えていない）。
+        const privateConfig = {
+            apiKey: "AIzaSyB6qbYI-OlNcGiovJn8645GjcUI0aX_ZVs",
+            authDomain: "fkt-staff-private.firebaseapp.com",
+            projectId: "fkt-staff-private",
+            storageBucket: "fkt-staff-private.firebasestorage.app",
+            messagingSenderId: "952449937989",
+            appId: "1:952449937989:web:96c31ded03bc41149d292c"
+        };
+        const privateApp = initializeApp(privateConfig, 'private');
+        const privateAuth = getAuth(privateApp);
+        const privateDb = getFirestore(privateApp);
+
+        // ログインしたアカウントが許可されているかを、非公開データベースを実際に読んで確かめる。
+        // 許可する相手はルール側で決めているので、この画面にはメールアドレスを書かない。
+        // 戻り値: true=使える / false=許可されていない / null=通信などで確かめられなかった
+        async function canUsePrivateStore() {
+            try {
+                await getDoc(doc(privateDb, 'access_check', 'owner'));
+                return true;
+            } catch (e) {
+                if (e && e.code === 'permission-denied') return false;
+                console.error('ログインの確認に失敗', e);
+                return null;
+            }
+        }
 
         // --- 発注側（hattyuu-kanri-app-test）への同時書き込み ---
         // 従業員と店舗は、ニューチェック側と発注側の両方のアプリが読むため、
@@ -861,17 +926,576 @@
             collections.genkin_products = collection(db, 'artifacts', GENKIN_MASTER_APP_ID, 'public', GENKIN_PUBLIC_SCOPE, 'genkin_products');
         }
 
+        // --- OS-IMPORT-PURE-BEGIN ---
+        // オフィスステーションの「従業員情報（Excel形式）」を読んで、マスターとの差分を作る部分。
+        // 画面にもデータベースにも触らない計算だけを置く（tests/os-import.test.cjs から単体で動かす）。
+
+        // 非公開データベースに置く項目: [保存名, 画面の表示名, Excel の見出し, 日付かどうか]
+        const OS_DETAIL_FIELDS = [
+            ['postalCode', '郵便番号', '住所：郵便番号', false],
+            ['prefecture', '都道府県', '住所：都道府県', false],
+            ['city', '市区町村', '住所：市区郡及び町村名', false],
+            ['street', '丁目・番地', '住所：丁目・番地', false],
+            ['building', '建物名', '住所：アパート・マンション名等', false],
+            ['phone', '電話番号', '電話番号', false],
+            ['birthDate', '生年月日', '生年月日', true],
+            ['hireDate', '入社年月日', '入社年月日', true],
+            ['residenceStatus', '在留資格', '在留資格', false],
+            ['residencePeriod', '在留期間', '在留期間', 'auto'],
+        ];
+        const OS_SAMPLE_EMPLOYEE_ID = '99-9999'; // テンプレートに入っている見本の行
+
+        function osText(v) {
+            if (v === null || v === undefined) return '';
+            return String(v).replace(/\s+/g, ' ').trim();
+        }
+
+        // Excel の日付（連番の数値、Date、"2026/11/15" などの文字列）を YYYY-MM-DD にそろえる。読めなければ空。
+        function osDate(v) {
+            if (v === null || v === undefined || v === '') return '';
+            const pad = (n) => String(n).padStart(2, '0');
+            if (v instanceof Date) {
+                return isNaN(v) ? '' : `${v.getFullYear()}-${pad(v.getMonth() + 1)}-${pad(v.getDate())}`;
+            }
+            if (typeof v === 'number') {
+                if (!(v > 0)) return '';
+                const d = new Date(Math.round((Math.floor(v) - 25569) * 86400000));
+                return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
+            }
+            const m = osText(v).match(/^(\d{4})\s*[\/\-.年]\s*(\d{1,2})\s*[\/\-.月]\s*(\d{1,2})/);
+            return m ? `${m[1]}-${pad(m[2])}-${pad(m[3])}` : '';
+        }
+
+        function osNameKey(lastName, firstName) {
+            return (osText(lastName) + osText(firstName)).replace(/[\s　]/g, '');
+        }
+
+        /** rows: シート「登録データ」を行ごとの配列にしたもの。戻り値 { people, error } */
+        function osParseRows(rows) {
+            const list = Array.isArray(rows) ? rows : [];
+            const headIndex = list.slice(0, 10).findIndex(r => Array.isArray(r)
+                && r.some(c => osText(c) === '従業員番号') && r.some(c => osText(c) === '続柄'));
+            if (headIndex < 0) {
+                return { people: [], error: 'オフィスステーションの「従業員情報（Excel形式）」ではないようです。見出しの行（従業員番号・続柄）が見つかりません。' };
+            }
+            const col = {};
+            list[headIndex].forEach((h, i) => { const k = osText(h); if (k && !(k in col)) col[k] = i; });
+            const missing = ['姓', '名', '退職年月日', '基本給 支給種別', '基本給 金額 (単価)'].filter(k => !(k in col));
+            if (missing.length) {
+                return { people: [], error: `必要な見出しがありません: ${missing.join('、')}` };
+            }
+            const mailKey = Object.keys(col).find(k => k.startsWith('メールアドレス'));
+            const get = (r, k) => (k && k in col ? r[col[k]] : '');
+            const people = [];
+            for (const r of list.slice(headIndex + 1)) {
+                if (!Array.isArray(r)) continue;
+                const employeeId = osText(get(r, '従業員番号'));
+                if (!employeeId || employeeId === OS_SAMPLE_EMPLOYEE_ID) continue;
+                if (osText(get(r, '続柄')) !== '本人') continue; // 扶養家族の行は使わない
+                const details = {};
+                OS_DETAIL_FIELDS.forEach(([key, , header, kind]) => {
+                    const raw = get(r, header);
+                    if (kind === true) details[key] = osDate(raw);
+                    else if (kind === 'auto') details[key] = osDate(raw) || (typeof raw === 'number' ? '' : osText(raw));
+                    else details[key] = osText(raw);
+                });
+                const amount = get(r, '基本給 金額 (単価)');
+                const amountNum = amount === '' || amount === null || amount === undefined ? NaN : Number(amount);
+                people.push({
+                    employeeId,
+                    lastName: osText(get(r, '姓')),
+                    firstName: osText(get(r, '名')),
+                    lastNameKana: osText(get(r, '姓 (カナ)')),
+                    firstNameKana: osText(get(r, '名 (カナ)')),
+                    email: osText(get(r, mailKey)),
+                    retirementDate: osDate(get(r, '退職年月日')),
+                    payType: osText(get(r, '基本給 支給種別')),
+                    payAmount: Number.isFinite(amountNum) ? amountNum : null,
+                    workplace: osText(get(r, '勤務場所')),
+                    details,
+                });
+            }
+            return { people, error: '' };
+        }
+
+        /**
+         * 差分を作る。
+         * people: osParseRows の結果 / employees: マスターの従業員 / storeNames: マスターの店舗名
+         * existingDetails: { 社員番号: 非公開データベースの今の内容 } / ignoredIds: 「今後も表示しない」にした社員番号
+         */
+        function osBuildPlan({ people, employees, storeNames = [], existingDetails = {}, ignoredIds = [] }) {
+            const master = (employees || []).filter(e => !e.archivedDuplicate);
+            const byId = new Map();
+            master.forEach(e => {
+                const k = osText(e.employeeId);
+                if (!k) return;
+                if (!byId.has(k)) byId.set(k, []);
+                byId.get(k).push(e);
+            });
+            const byName = new Map();
+            master.forEach(e => { const k = osNameKey(e.lastName, e.firstName); if (k) byName.set(k, e); });
+            const ignored = new Set((ignoredIds || []).map(osText));
+            const seen = new Set();
+
+            const plan = {
+                total: people.length,
+                activeCount: people.filter(p => !p.retirementDate).length,
+                retiredCount: people.filter(p => p.retirementDate).length,
+                hasRetirees: people.some(p => p.retirementDate),
+                changes: [],          // マスターの時給・退職日が変わる人
+                retireCandidates: [], // オフィスステーションだけ退職（確認して決める）
+                newPeople: [],        // マスターに番号が無い在職者
+                review: [],           // 自動では何もしない確認事項
+                detailWrites: [],     // 非公開データベースへ書く人（内容が変わる人だけ）
+                unchangedCount: 0,
+                oldRetireeCount: 0,   // マスターに番号が無い退職者（作らない）
+                ignoredCount: 0,
+            };
+
+            for (const p of people) {
+                const name = `${p.lastName} ${p.firstName}`.trim();
+                if (seen.has(p.employeeId)) {
+                    plan.review.push({ kind: 'duplicateInFile', employeeId: p.employeeId, name, note: 'ファイルの中に同じ社員番号が2回あります。2件目は使いません。' });
+                    continue;
+                }
+                seen.add(p.employeeId);
+                const hits = byId.get(p.employeeId) || [];
+
+                if (hits.length === 0) {
+                    if (p.retirementDate) { plan.oldRetireeCount++; continue; }
+                    if (ignored.has(p.employeeId)) { plan.ignoredCount++; continue; }
+                    const same = byName.get(osNameKey(p.lastName, p.firstName));
+                    if (same) {
+                        plan.review.push({ kind: 'sameName', employeeId: p.employeeId, name,
+                            note: `マスターに同じ氏名の人がいます（社員番号 ${osText(same.employeeId) || 'なし'}）。同じ人なら、マスター側の社員番号を合わせてください。追加はしません。` });
+                        continue;
+                    }
+                    plan.newPeople.push({
+                        employeeId: p.employeeId, name, person: p,
+                        store: storeNames.includes(p.workplace) ? p.workplace : '',
+                        hourlyWage: p.payType === '時間給' && p.payAmount !== null ? p.payAmount : null,
+                    });
+                    continue;
+                }
+                if (hits.length > 1) {
+                    plan.review.push({ kind: 'duplicateInMaster', employeeId: p.employeeId, name, note: 'マスターに同じ社員番号の登録が複数あります。先にマスター側を1件にしてください。' });
+                    continue;
+                }
+
+                const emp = hits[0];
+                const fields = [];
+                const masterRet = osText(emp.retirementDate);
+                if (!p.retirementDate && p.payType === '時間給' && p.payAmount !== null) {
+                    const cur = emp.hourly_wage === '' || emp.hourly_wage === null || emp.hourly_wage === undefined ? null : Number(emp.hourly_wage);
+                    if (cur !== p.payAmount) fields.push({ key: 'hourly_wage', label: '時給', before: cur === null ? '（空欄）' : `${cur}円`, after: `${p.payAmount}円`, value: p.payAmount });
+                }
+                if (p.retirementDate && masterRet && p.retirementDate !== masterRet) {
+                    fields.push({ key: 'retirementDate', label: '退職日', before: masterRet, after: p.retirementDate, value: p.retirementDate });
+                }
+                if (p.retirementDate && !masterRet) {
+                    plan.retireCandidates.push({ id: emp.id, employeeId: p.employeeId, name, role: osText(emp.role), retirementDate: p.retirementDate });
+                } else if (!p.retirementDate && masterRet) {
+                    plan.review.push({ kind: 'masterOnlyRetired', employeeId: p.employeeId, name, note: `マスターでは退職（${masterRet}）、オフィスステーションでは在職です。マスターの退職日はそのままにします。` });
+                }
+                if (fields.length) plan.changes.push({ id: emp.id, employeeId: p.employeeId, name, fields });
+
+                // 詳しい情報は在職者の分だけ置く（退職者の分は新しく入れない）
+                let detailChanged = false;
+                if (!p.retirementDate) {
+                    const cur = existingDetails[p.employeeId] || null;
+                    detailChanged = !cur || OS_DETAIL_FIELDS.some(([key]) => osText(cur[key]) !== osText(p.details[key]));
+                    if (detailChanged) plan.detailWrites.push({ employeeId: p.employeeId, name, isNew: !cur, details: p.details });
+                }
+                if (!fields.length && !detailChanged && !(p.retirementDate && !masterRet)) plan.unchangedCount++;
+            }
+            return plan;
+        }
+        // --- OS-IMPORT-PURE-END ---
+
+        // --- オフィスステーションからの取り込み（画面と書き込み） ---
+        let osImportPlan = null;
+
+        function osDetailDocId(employeeId) {
+            return osText(employeeId).replace(/\//g, '_');
+        }
+
+        async function loadPrivateDetails() {
+            const snap = await getDocs(collection(privateDb, 'employee_details'));
+            const map = {};
+            snap.docs.forEach(d => { const data = d.data(); map[osText(data.employeeId) || d.id] = data; });
+            return map;
+        }
+
+        async function loadOsIgnoredIds() {
+            const snap = await getDoc(doc(privateDb, 'import_settings', 'officestation'));
+            return snap.exists() ? (snap.data().ignoredEmployeeIds || []) : [];
+        }
+
+        async function openOsImport(file) {
+            const modal = document.getElementById('os-import-modal');
+            const content = document.getElementById('os-import-content');
+            const applyBtn = document.getElementById('os-import-apply');
+            osImportPlan = null;
+            applyBtn.classList.add('hidden');
+            content.innerHTML = '<p class="text-gray-300">ファイルを読み込んでいます…</p>';
+            modal.classList.remove('hidden');
+            try {
+                const XLSX = await import('./vendor/xlsx.mjs');
+                const wb = XLSX.read(await file.arrayBuffer(), { type: 'array', sheets: ['登録データ'] });
+                const ws = wb.Sheets['登録データ'];
+                if (!ws) throw new Error('シート「登録データ」がありません。オフィスステーションの「従業員情報（Excel形式）」で書き出したファイルを選んでください。');
+                const rows = XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: '' });
+                const { people, error } = osParseRows(rows);
+                if (error) throw new Error(error);
+                if (!people.length) throw new Error('従業員の行が1件もありません。');
+                const [existingDetails, ignoredIds] = await Promise.all([loadPrivateDetails(), loadOsIgnoredIds()]);
+                const plan = osBuildPlan({
+                    people,
+                    employees: masterCache.employees || [],
+                    storeNames: (masterCache.stores || []).map(s => s.name),
+                    existingDetails,
+                    ignoredIds,
+                });
+                plan.ignoredIds = ignoredIds;
+                osImportPlan = plan;
+                renderOsImportPlan(plan);
+                applyBtn.classList.remove('hidden');
+                applyBtn.disabled = false;
+            } catch (e) {
+                console.error('取り込みの読み込みに失敗', e);
+                content.innerHTML = `<p class="text-red-400">${escapeHtml(e && e.message ? e.message : 'ファイルを読み込めませんでした。')}</p>`;
+            }
+        }
+
+        function renderOsImportPlan(plan) {
+            const content = document.getElementById('os-import-content');
+            const th = 'px-3 py-2 text-left text-xs text-gray-400 font-normal';
+            const td = 'px-3 py-2 text-sm';
+            const section = (title, note, body) => `
+                <section>
+                    <h3 class="text-lg font-semibold text-white">${title}</h3>
+                    ${note ? `<p class="text-xs text-gray-400 mt-1">${note}</p>` : ''}
+                    <div class="mt-2">${body}</div>
+                </section>`;
+            const none = '<p class="text-sm text-gray-500">該当する人はいません。</p>';
+            const options = (items, selected) => ['<option value="">選択してください</option>']
+                .concat(items.map(m => `<option value="${escapeHtml(m.name)}" ${m.name === selected ? 'selected' : ''}>${escapeHtml(m.name)}</option>`)).join('');
+            const selectClass = 'bg-gray-700 border border-gray-600 rounded p-1 text-sm';
+
+            let html = `<p class="text-sm text-gray-300">このファイル: 全 ${plan.total} 人（在職 ${plan.activeCount} 人、退職 ${plan.retiredCount} 人）</p>`;
+            if (!plan.hasRetirees) {
+                html += `<p class="text-sm text-amber-300 bg-amber-900/30 border border-amber-600/50 rounded-lg px-3 py-2">このファイルには退職者が入っていません。退職日は更新されません。退職日も合わせたいときは、オフィスステーションの絞り込み検索で「全従業員」を選んでから書き出してください。</p>`;
+            }
+
+            // 1) 時給・退職日が変わる人
+            const changeRows = plan.changes.map((c, i) => c.fields.map((f, j) => `
+                <tr class="border-t border-gray-700">
+                    <td class="${td}"><input type="checkbox" data-os-change data-i="${i}" data-f="${j}" checked></td>
+                    <td class="${td}">${escapeHtml(c.name)}<div class="text-xs text-gray-500 font-mono">${escapeHtml(c.employeeId)}</div></td>
+                    <td class="${td}">${escapeHtml(f.label)}</td>
+                    <td class="${td} text-gray-400">${escapeHtml(f.before)}</td>
+                    <td class="${td} text-green-300">${escapeHtml(f.after)}</td>
+                </tr>`).join('')).join('');
+            html += section(`マスターの内容が変わる人（${plan.changes.length}人）`,
+                'チェックを付けた行だけ直します。発注側のデータベースにも同じ内容が入ります。',
+                plan.changes.length ? `<table class="w-full bg-gray-900/40 rounded-lg"><thead><tr><th class="${th}">反映</th><th class="${th}">氏名</th><th class="${th}">項目</th><th class="${th}">今のマスター</th><th class="${th}">オフィスステーション</th></tr></thead><tbody>${changeRows}</tbody></table>` : none);
+
+            // 2) 退職になる人
+            const retireRows = plan.retireCandidates.map((c, i) => `
+                <tr class="border-t border-gray-700">
+                    <td class="${td}"><input type="checkbox" data-os-retire data-i="${i}"></td>
+                    <td class="${td}">${escapeHtml(c.name)}<div class="text-xs text-gray-500 font-mono">${escapeHtml(c.employeeId)}</div></td>
+                    <td class="${td}">${escapeHtml(c.role || '（役職なし）')}</td>
+                    <td class="${td} text-green-300">${escapeHtml(c.retirementDate)}</td>
+                </tr>`).join('');
+            html += section(`退職になる人（${plan.retireCandidates.length}人）`,
+                'オフィスステーションでは退職、マスターでは在籍中の人です。チェックを付けた人だけ、マスターに退職日を入れます。従業員を辞めて外注業者などに変わった人は、チェックを付けないでください。',
+                plan.retireCandidates.length ? `<table class="w-full bg-gray-900/40 rounded-lg"><thead><tr><th class="${th}">退職にする</th><th class="${th}">氏名</th><th class="${th}">マスターの役職</th><th class="${th}">退職日</th></tr></thead><tbody>${retireRows}</tbody></table>` : none);
+
+            // 3) 新しく追加できる人
+            const newRows = plan.newPeople.map((n, i) => `
+                <tr class="border-t border-gray-700">
+                    <td class="${td}">${escapeHtml(n.name)}<div class="text-xs text-gray-500 font-mono">${escapeHtml(n.employeeId)}</div></td>
+                    <td class="${td}"><select data-os-new data-i="${i}" class="${selectClass}">
+                        <option value="skip">今回は追加しない</option>
+                        <option value="add">追加する</option>
+                        <option value="ignore">今後も表示しない</option>
+                    </select></td>
+                    <td class="${td}"><select data-os-new-store data-i="${i}" class="${selectClass}">${options(masterCache.stores || [], n.store)}</select></td>
+                    <td class="${td}"><select data-os-new-role data-i="${i}" class="${selectClass}">${options(masterCache.roles || [], '')}</select></td>
+                    <td class="${td} text-gray-300">${n.hourlyWage === null ? '（入れない）' : `${n.hourlyWage}円`}</td>
+                </tr>`).join('');
+            html += section(`マスターにいない在職者（${plan.newPeople.length}人）`,
+                '追加する人は「追加する」を選び、店舗と役職を選んでください。PINコードやニックネームは、追加したあとにマスターの画面で入れます。アプリで使わない人は「今後も表示しない」にすると、次回から出なくなります。',
+                plan.newPeople.length ? `<table class="w-full bg-gray-900/40 rounded-lg"><thead><tr><th class="${th}">氏名</th><th class="${th}">どうするか</th><th class="${th}">店舗</th><th class="${th}">役職</th><th class="${th}">時給</th></tr></thead><tbody>${newRows}</tbody></table>` : none);
+
+            // 4) 確認が必要
+            if (plan.review.length) {
+                html += section(`確認が必要な人（${plan.review.length}件）`, '自動では何もしません。',
+                    `<ul class="space-y-2">${plan.review.map(r => `<li class="text-sm bg-gray-900/40 rounded-lg px-3 py-2"><span class="text-white">${escapeHtml(r.name)}</span> <span class="text-xs text-gray-500 font-mono">${escapeHtml(r.employeeId)}</span><div class="text-gray-400 mt-1">${escapeHtml(r.note)}</div></li>`).join('')}</ul>`);
+            }
+
+            // 5) 詳しい情報
+            const newDetails = plan.detailWrites.filter(d => d.isNew).length;
+            html += section(`詳しい情報（${plan.detailWrites.length}人分）`,
+                '住所・電話番号・生年月日・入社年月日・在留資格と期間です。管理者だけが読める非公開の保管場所に保存します。ほかのアプリからは読めません。',
+                plan.detailWrites.length
+                    ? `<label class="flex items-center gap-2 text-sm text-gray-200"><input type="checkbox" id="os-import-details" checked>在職者の詳しい情報を保存する（新しく入る人 ${newDetails}人、内容が変わる人 ${plan.detailWrites.length - newDetails}人）</label>`
+                    : '<p class="text-sm text-gray-500">保存済みの内容から変わった人はいません。</p>');
+
+            html += `<p class="text-xs text-gray-500">変わらない人 ${plan.unchangedCount}人 ／ マスターに番号がない退職者 ${plan.oldRetireeCount}人（追加しません） ／ 「今後も表示しない」にしてある人 ${plan.ignoredCount}人 ／ このファイルに載っていない人には触りません。</p>`;
+            content.innerHTML = html;
+        }
+
+        async function applyOsImport() {
+            const plan = osImportPlan;
+            if (!plan) return;
+            const content = document.getElementById('os-import-content');
+            const applyBtn = document.getElementById('os-import-apply');
+
+            // 画面で選ばれた内容を集める
+            const payloads = new Map(); // マスターの内部ID -> 変える項目
+            const put = (id, key, value) => { if (!payloads.has(id)) payloads.set(id, {}); payloads.get(id)[key] = value; };
+            content.querySelectorAll('input[data-os-change]:checked').forEach(cb => {
+                const c = plan.changes[Number(cb.dataset.i)];
+                const f = c.fields[Number(cb.dataset.f)];
+                put(c.id, f.key, f.value);
+            });
+            content.querySelectorAll('input[data-os-retire]:checked').forEach(cb => {
+                const c = plan.retireCandidates[Number(cb.dataset.i)];
+                put(c.id, 'retirementDate', c.retirementDate);
+            });
+            const adds = [];
+            const newIgnored = [];
+            content.querySelectorAll('select[data-os-new]').forEach(sel => {
+                const i = sel.dataset.i;
+                const n = plan.newPeople[Number(i)];
+                if (sel.value === 'add') {
+                    adds.push({
+                        n,
+                        store: content.querySelector(`select[data-os-new-store][data-i="${i}"]`).value,
+                        role: content.querySelector(`select[data-os-new-role][data-i="${i}"]`).value,
+                    });
+                } else if (sel.value === 'ignore') newIgnored.push(n.employeeId);
+            });
+            const detailBox = document.getElementById('os-import-details');
+            const detailTargets = (detailBox && detailBox.checked ? plan.detailWrites.map(d => ({ employeeId: d.employeeId, name: d.name, details: d.details })) : [])
+                .concat(adds.map(a => ({ employeeId: a.n.employeeId, name: a.n.name, details: a.n.person.details })));
+
+            if (!payloads.size && !adds.length && !detailTargets.length && !newIgnored.length) {
+                alert('反映する内容が選ばれていません。');
+                return;
+            }
+            const missing = adds.filter(a => !a.store || !a.role).map(a => a.n.name);
+            if (missing.length) {
+                alert(`追加する人の店舗と役職を選んでください: ${missing.join('、')}`);
+                return;
+            }
+            if (!confirm(`次の内容を反映します。よろしいですか？\n\nマスターの変更: ${payloads.size}人\nマスターへの追加: ${adds.length}人\n詳しい情報の保存: ${detailTargets.length}人分`)) return;
+
+            applyBtn.disabled = true;
+            applyBtn.textContent = '反映しています…';
+            const result = { updated: 0, added: 0, details: 0, hattyuuFailed: 0, errors: [] };
+            const nameOf = (id) => { const e = (masterCache.employees || []).find(x => x.id === id); return e ? `${e.lastName || ''} ${e.firstName || ''}`.trim() : id; };
+
+            for (const [id, payload] of payloads) {
+                const item = (masterCache.employees || []).find(e => e.id === id);
+                try {
+                    await updateDoc(doc(collections.employees, id), payload);
+                    result.updated++;
+                    try { await hattyuuUpdate('employees', item, payload); } catch (err) { console.error('発注側への保存に失敗', err); result.hattyuuFailed++; }
+                } catch (err) {
+                    console.error('マスターの更新に失敗', err);
+                    result.errors.push(`${nameOf(id)}（マスターの更新）`);
+                }
+            }
+            for (const a of adds) {
+                const p = a.n.person;
+                const data = {
+                    lastName: p.lastName, firstName: p.firstName,
+                    lastName_kana: p.lastNameKana.normalize('NFKC'), firstName_kana: p.firstNameKana.normalize('NFKC'),
+                    nickname: '', email: p.email, employeeId: p.employeeId,
+                    hourly_wage: a.n.hourlyWage === null ? '' : a.n.hourlyWage,
+                    pincode: '', retirementDate: '', store: a.store, role: a.role,
+                    createdAt: serverTimestamp(),
+                };
+                try {
+                    const newRef = doc(collections.employees);
+                    data.hattyuuId = newRef.id;
+                    await setDoc(newRef, data);
+                    result.added++;
+                    try { await hattyuuCreate('employees', newRef.id, data); } catch (err) { console.error('発注側への保存に失敗', err); result.hattyuuFailed++; }
+                } catch (err) {
+                    console.error('マスターへの追加に失敗', err);
+                    result.errors.push(`${a.n.name}（マスターへの追加）`);
+                }
+            }
+            for (const d of detailTargets) {
+                try {
+                    await setDoc(doc(privateDb, 'employee_details', osDetailDocId(d.employeeId)),
+                        { ...d.details, employeeId: d.employeeId, source: 'officestation', updatedAt: serverTimestamp() });
+                    result.details++;
+                } catch (err) {
+                    console.error('詳しい情報の保存に失敗', err);
+                    result.errors.push(`${d.name}（詳しい情報）`);
+                }
+            }
+            if (newIgnored.length) {
+                try {
+                    await setDoc(doc(privateDb, 'import_settings', 'officestation'),
+                        { ignoredEmployeeIds: [...new Set([...(plan.ignoredIds || []), ...newIgnored])], updatedAt: serverTimestamp() }, { merge: true });
+                } catch (err) {
+                    console.error('表示しない設定の保存に失敗', err);
+                    result.errors.push('「今後も表示しない」の設定');
+                }
+            }
+
+            osImportPlan = null;
+            applyBtn.classList.add('hidden');
+            applyBtn.textContent = '選んだ内容を反映する';
+            let html = `<h3 class="text-lg font-semibold text-white">反映しました</h3>
+                <ul class="text-sm text-gray-200 space-y-1 mt-2">
+                    <li>マスターの変更: ${result.updated}人</li>
+                    <li>マスターへの追加: ${result.added}人</li>
+                    <li>詳しい情報の保存: ${result.details}人分</li>
+                </ul>`;
+            if (result.added) html += '<p class="text-sm text-amber-300 mt-3">追加した人は、マスターの画面で PINコードなどを入れてください。</p>';
+            if (result.hattyuuFailed) html += `<p class="text-sm text-red-400 mt-3">発注側への保存に ${result.hattyuuFailed}件失敗しました。通信を確かめてから「発注側と照合」を押して、発注側をそろえてください。</p>`;
+            if (result.errors.length) html += `<p class="text-sm text-red-400 mt-3">保存できなかったもの: ${escapeHtml(result.errors.join('、'))}。もう一度同じファイルを取り込むと、残りだけが表示されます。</p>`;
+            content.innerHTML = html;
+            await fetchAllData();
+        }
+
+        // 従業員の編集画面に、非公開データベースの詳しい情報を表示する（表示のみ）。
+        async function showEmployeeDetails(item, container) {
+            const box = document.createElement('div');
+            box.className = 'mt-5 border-t border-gray-700 pt-4';
+            box.innerHTML = '<h4 class="text-sm font-semibold text-gray-300">詳しい情報（管理者のみ・オフィスステーションから取り込み）</h4><p class="text-xs text-gray-500 mt-2">読み込んでいます…</p>';
+            container.appendChild(box);
+            const body = box.querySelector('p');
+            const employeeId = osText(item.employeeId);
+            try {
+                const snap = employeeId ? await getDoc(doc(privateDb, 'employee_details', osDetailDocId(employeeId))) : null;
+                if (!snap || !snap.exists()) {
+                    body.textContent = 'まだ取り込まれていません。';
+                    return;
+                }
+                const d = snap.data();
+                const address = [d.postalCode ? `〒${d.postalCode}` : '', [d.prefecture, d.city, d.street].filter(Boolean).join(''), d.building].filter(Boolean).join(' ');
+                const rows = [['住所', address], ['電話番号', d.phone], ['生年月日', d.birthDate], ['入社年月日', d.hireDate], ['在留資格', d.residenceStatus], ['在留期間', d.residencePeriod]]
+                    .filter(([, v]) => v);
+                const dl = document.createElement('dl');
+                dl.className = 'mt-2 grid grid-cols-[7rem_1fr] gap-x-3 gap-y-1 text-sm';
+                dl.innerHTML = rows.map(([k, v]) => `<dt class="text-gray-400">${escapeHtml(k)}</dt><dd class="text-gray-100">${escapeHtml(v)}</dd>`).join('')
+                    || '<dd class="text-gray-500 col-span-2">登録されている項目がありません。</dd>';
+                body.replaceWith(dl);
+                const note = document.createElement('p');
+                note.className = 'text-xs text-gray-500 mt-2';
+                note.textContent = '直すときは、オフィスステーションで直してから取り込んでください。';
+                box.appendChild(note);
+            } catch (e) {
+                console.error('詳しい情報の読み込みに失敗', e);
+                body.textContent = '読み込めませんでした。';
+            }
+        }
+
+        function setupOsImport() {
+            const input = document.getElementById('os-import-input');
+            document.getElementById('os-import-btn').addEventListener('click', () => input.click());
+            input.addEventListener('change', () => {
+                const file = input.files && input.files[0];
+                input.value = '';
+                if (file) openOsImport(file);
+            });
+            document.getElementById('os-import-cancel').addEventListener('click', () => {
+                document.getElementById('os-import-modal').classList.add('hidden');
+                osImportPlan = null;
+            });
+            document.getElementById('os-import-apply').addEventListener('click', applyOsImport);
+        }
+
         // Initialization
         async function init() {
             showAppVersion();
             checkForNewVersion();
             window.addEventListener('focus', checkForNewVersion); // 開きっぱなしの画面でも、戻ってきたときに確認する
+            setupOsImport();
+            setupLogin();
+        }
+
+        // ログインが通ってから、これまでどおりの起動処理へ進む（1回だけ）。
+        let appStarted = false;
+        function beginAfterLogin() {
+            if (appStarted) return;
+            appStarted = true;
             if (!APP_ID) {
                 document.getElementById('firebase-config-modal').classList.remove('hidden');
                 document.getElementById('data-id-input').value = 'general-master-data';
             } else {
                 startApp();
             }
+        }
+
+        function setupLogin() {
+            const screen = document.getElementById('login-screen');
+            const message = document.getElementById('login-message');
+            const loginBtn = document.getElementById('google-login-btn');
+            const showLogin = (text, isError) => {
+                screen.classList.remove('hidden');
+                loginBtn.classList.remove('hidden');
+                loginBtn.disabled = false;
+                message.textContent = text || '';
+                message.className = `mt-4 text-sm min-h-[1.25rem] ${isError ? 'text-red-400' : 'text-gray-300'}`;
+            };
+            const showBusy = (text) => {
+                loginBtn.disabled = true;
+                message.textContent = text;
+                message.className = 'mt-4 text-sm min-h-[1.25rem] text-gray-300';
+            };
+
+            loginBtn.addEventListener('click', async () => {
+                showBusy('Google のログイン画面を開いています…');
+                try {
+                    const provider = new GoogleAuthProvider();
+                    provider.setCustomParameters({ prompt: 'select_account' });
+                    await signInWithPopup(privateAuth, provider);
+                } catch (e) {
+                    const cancelled = e && (e.code === 'auth/popup-closed-by-user' || e.code === 'auth/cancelled-popup-request');
+                    if (e && e.code === 'auth/popup-blocked') {
+                        showLogin('ログイン画面がブラウザに止められました。ポップアップを許可して、もう一度押してください。', true);
+                    } else if (cancelled) {
+                        showLogin('');
+                    } else {
+                        console.error('ログインに失敗', e);
+                        showLogin('ログインできませんでした。もう一度お試しください。', true);
+                    }
+                }
+            });
+
+            document.getElementById('logout-btn').addEventListener('click', async () => {
+                await signOut(privateAuth);
+                location.reload();
+            });
+
+            onAuthStateChanged(privateAuth, async (user) => {
+                if (!user) {
+                    if (appStarted) { location.reload(); return; } // 別のタブでログアウトしたときは画面を閉じる
+                    showLogin('');
+                    return;
+                }
+                showBusy('確認しています…');
+                const allowed = await canUsePrivateStore();
+                if (allowed === true) {
+                    document.getElementById('login-account-display').textContent = user.email || '';
+                    screen.classList.add('hidden');
+                    beginAfterLogin();
+                } else if (allowed === false) {
+                    await signOut(privateAuth);
+                    showLogin('このアカウントでは使えません。管理者のアカウントでログインしてください。', true);
+                } else {
+                    showLogin('確認できませんでした。通信の状態を確かめて、もう一度お試しください。', true);
+                }
+            });
         }
 
         document.getElementById('firebase-config-form').addEventListener('submit', (e) => {
@@ -1487,6 +2111,7 @@
             html += `</form>`;
             
             content.innerHTML = html;
+            if (colName === 'employees') showEmployeeDetails(item, content);
             modal.classList.remove('hidden');
             setTimeout(() => { modal.classList.remove('opacity-0'); modal.querySelector('div').classList.remove('scale-95');}, 10);
 
