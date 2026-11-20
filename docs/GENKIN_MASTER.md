@@ -34,6 +34,7 @@ artifacts / general-master-data / public / data / genkin_products / {productId}
 |-----------|------|------|
 | name | ○ | ドロップダウン表示名 |
 | phone, address | — | 任意 |
+| invoiceRegistrationNumber | — | インボイスの登録番号（T＋数字13桁）。保存時に全角・空白・ハイフンを直す |
 | bankName, bankBranch, bankAccountType, bankAccountNumber, bankAccountHolder | — | 口座（分割） |
 | defaultCommissionRate | — | 例: 0.18 |
 | note | — | 備考 |

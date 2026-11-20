@@ -347,6 +347,7 @@
                                 <input type="text" id="new-genkin-vendor-name" placeholder="業者名（必須）" required class="w-full bg-gray-700 border border-gray-600 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-sky-500">
                                 <input type="text" id="new-genkin-vendor-phone" placeholder="電話番号（任意）" class="w-full bg-gray-700 border border-gray-600 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-sky-500">
                                 <input type="text" id="new-genkin-vendor-address" placeholder="住所（任意）" class="w-full bg-gray-700 border border-gray-600 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-sky-500">
+                                <input type="text" id="new-genkin-vendor-invoice-number" placeholder="インボイスの登録番号（任意・T＋数字13桁）" class="w-full bg-gray-700 border border-gray-600 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-sky-500">
                                 <div class="grid grid-cols-2 gap-2">
                                     <input type="text" id="new-genkin-vendor-bank-name" placeholder="銀行名（任意）" class="w-full bg-gray-700 border border-gray-600 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-sky-500">
                                     <input type="text" id="new-genkin-vendor-bank-branch" placeholder="支店名（任意）" class="w-full bg-gray-700 border border-gray-600 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-sky-500">
@@ -603,8 +604,8 @@
         };
 
         // 画面に表示するバージョン。公開する変更を入れるたびに、ここの番号と日付を上げる。
-        const APP_VERSION = '1.4.0';
-        const APP_VERSION_DATE = '2026-11-18';
+        const APP_VERSION = '1.5.0';
+        const APP_VERSION_DATE = '2026-11-20';
 
         function showAppVersion() {
             const label = `${APP_VERSION}（${APP_VERSION_DATE}）`;
@@ -840,7 +841,7 @@
         // 共通定数
         const COLLECTIONS_SCHEMA = {
             employees: { name: '従業員', fields: ['lastName', 'firstName', 'lastName_kana', 'firstName_kana', 'nickname', 'email', 'employeeId', 'pincode', 'hourly_wage', 'retirementDate', 'store', 'role'] },
-            stores: { name: '店舗', fields: ['name'] },
+            stores: { name: '店舗', fields: ['name', 'address', 'phone', 'invoiceRegistrationNumber'] },
             roles: { name: '役職', fields: ['name', 'assigned_tasks'] },
             fixtures: { name: '什器', fields: ['name', 'manufacturer', 'model_number', 'model_type', 'temp_min', 'temp_max', 'manual_drain'] },
             work_types: { name: '作業種類', fields: ['name'] },
@@ -883,7 +884,7 @@
         const GENKIN_COLLECTIONS_SCHEMA = {
             genkin_vendors: {
                 name: '取引業者',
-                fields: ['name', 'phone', 'address', 'bankName', 'bankBranch', 'bankAccountType', 'bankAccountNumber', 'bankAccountHolder', 'defaultCommissionRate', 'note']
+                fields: ['name', 'phone', 'address', 'invoiceRegistrationNumber', 'bankName', 'bankBranch', 'bankAccountType', 'bankAccountNumber', 'bankAccountHolder', 'defaultCommissionRate', 'note']
             },
             genkin_products: {
                 name: '現金仕入れ品目',
@@ -897,7 +898,8 @@
             bankAccountNumber: '口座番号', bankAccountHolder: '口座名義',
             defaultCommissionRate: '手数料率（任意）', note: '備考',
             unitPriceYen: '参考単価（円・任意）', vendorId: '取引業者',
-            vendorIds: '対象業者（未選択なら全業者共通）'
+            vendorIds: '対象業者（未選択なら全業者共通）',
+            invoiceRegistrationNumber: 'インボイスの登録番号（T＋数字13桁・任意）'
         };
 
         function stripUndefinedForFirestore(obj) {
@@ -913,6 +915,40 @@
             if (val === undefined || val === null || String(val).trim() === '') return undefined;
             const n = parseFloat(val);
             return Number.isFinite(n) ? n : undefined;
+        }
+
+        const INVOICE_NUMBER_ERROR = 'インボイスの登録番号は「T」と数字13桁で入力してください（例: T1234567890123）。';
+
+        /** インボイスの登録番号を「T＋半角数字13桁」の形に整える（全角・空白・ハイフンを直す） */
+        function normalizeInvoiceNumber(raw) {
+            return String(raw ?? '').normalize('NFKC').replace(/[\s\-ー‐]/g, '').toUpperCase();
+        }
+
+        /** 未入力か、T＋数字13桁なら true */
+        function isValidInvoiceNumber(value) {
+            return value === '' || /^T\d{13}$/.test(value);
+        }
+
+        /**
+         * 店舗の編集で、実際に変えた項目だけを取り出す。
+         * 触っていない住所・電話番号を空で上書きしないため（発注側へも変えた項目だけ送る）。
+         * 入力に誤りがあれば { error } を返す。
+         */
+        function buildStoreEditPayload(item, values) {
+            const clean = (key, v) => {
+                const text = String(v ?? '').trim();
+                return key === 'invoiceRegistrationNumber' ? normalizeInvoiceNumber(text) : text;
+            };
+            const payload = {};
+            Object.keys(values).forEach(key => {
+                const next = clean(key, values[key]);
+                if (next !== clean(key, item[key])) payload[key] = next;
+            });
+            if ('name' in payload && !payload.name) return { error: '店舗名を入力してください。' };
+            if ('invoiceRegistrationNumber' in payload && !isValidInvoiceNumber(payload.invoiceRegistrationNumber)) {
+                return { error: INVOICE_NUMBER_ERROR };
+            }
+            return { payload };
         }
 
         function parseOptionalYen(val) {
@@ -1741,7 +1777,10 @@
                 (masterCache[colName] || []).forEach(item => {
                     const li = document.createElement('li');
                     li.className = "flex justify-between items-center bg-gray-700 p-2 rounded-md text-sm";
-                    li.innerHTML = `<span>${escapeHtml(item.name)}</span><div class="flex gap-2"><button class="text-orange-400 edit-btn" data-id="${escapeHtml(item.id)}" data-col="${escapeHtml(colName)}">編集</button><button class="text-red-500 delete-btn" data-id="${escapeHtml(item.id)}" data-col="${escapeHtml(colName)}">削除</button></div>`;
+                    const sub = colName === 'stores'
+                        ? [item.address, item.phone, item.invoiceRegistrationNumber].filter(Boolean).join(' ／ ')
+                        : '';
+                    li.innerHTML = `<span>${escapeHtml(item.name)}${sub ? `<span class="block text-xs text-gray-400">${escapeHtml(sub)}</span>` : ''}</span><div class="flex gap-2 shrink-0"><button class="text-orange-400 edit-btn" data-id="${escapeHtml(item.id)}" data-col="${escapeHtml(colName)}">編集</button><button class="text-red-500 delete-btn" data-id="${escapeHtml(item.id)}" data-col="${escapeHtml(colName)}">削除</button></div>`;
                     list.appendChild(li);
                 });
             };
@@ -1847,12 +1886,15 @@
             e.preventDefault();
             const name = document.getElementById('new-genkin-vendor-name')?.value?.trim();
             if (!name) { alert('業者名を入力してください'); return; }
+            const invoiceRegistrationNumber = normalizeInvoiceNumber(document.getElementById('new-genkin-vendor-invoice-number')?.value);
+            if (!isValidInvoiceNumber(invoiceRegistrationNumber)) { alert(INVOICE_NUMBER_ERROR); return; }
             const vendorId = `vendor-prod-${Date.now().toString(36)}`;
             const data = stripUndefinedForFirestore({
                 id: vendorId,
                 name,
                 phone: document.getElementById('new-genkin-vendor-phone')?.value?.trim(),
                 address: document.getElementById('new-genkin-vendor-address')?.value?.trim(),
+                invoiceRegistrationNumber,
                 bankName: document.getElementById('new-genkin-vendor-bank-name')?.value?.trim(),
                 bankBranch: document.getElementById('new-genkin-vendor-bank-branch')?.value?.trim(),
                 bankAccountType: document.getElementById('new-genkin-vendor-bank-type')?.value?.trim(),
@@ -2153,6 +2195,16 @@
                     if (r === undefined) delete newData.defaultCommissionRate;
                     else newData.defaultCommissionRate = r;
                 }
+                if (colName === 'stores') {
+                    const built = buildStoreEditPayload(item, newData);
+                    if (built.error) { alert(built.error); return; }
+                    Object.keys(newData).forEach(k => delete newData[k]);
+                    Object.assign(newData, built.payload);
+                    if (Object.keys(newData).length === 0) { modal.classList.add('hidden'); return; }
+                } else if (newData.invoiceRegistrationNumber !== undefined) {
+                    newData.invoiceRegistrationNumber = normalizeInvoiceNumber(newData.invoiceRegistrationNumber);
+                    if (!isValidInvoiceNumber(newData.invoiceRegistrationNumber)) { alert(INVOICE_NUMBER_ERROR); return; }
+                }
                 if (colName.startsWith('genkin_')) {
                     Object.keys(newData).forEach(k => { if (newData[k] === '') delete newData[k]; });
                 }
@@ -2162,7 +2214,9 @@
                         ? stripUndefinedForFirestore(newData)
                         : newData;
                     await updateDoc(doc(collections[colName], id), payload);
-                    if (hattyuuSyncEnabled(colName)) {
+                    // 店舗の登録番号など、発注側に無い項目だけを変えたときは発注側へ書かない
+                    const hasHattyuuChange = colName !== 'stores' || Object.keys(toHattyuuData(colName, payload)).length > 0;
+                    if (hattyuuSyncEnabled(colName) && hasHattyuuChange) {
                         try { await hattyuuUpdate(colName, item, payload); } catch (err) { hattyuuFailAlert(err); }
                     }
                     modal.classList.add('hidden');

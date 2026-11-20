@@ -155,3 +155,130 @@ test('照合で見つけた違いと未登録を、ニューチェック側の�
     assert.ok(h.stores.hattyuu.has('employees/hx'), '発注側だけの登録は消さない');
     assert.equal(h.all('hattyuu', 'employees').length, 3);
 });
+
+// --- 店舗の住所・電話番号・インボイスの登録番号（1.5.0） ---
+
+test('店舗の登録番号は発注側へ送らない（送るのは店舗名・住所・電話番号だけ）', () => {
+    const h = harness();
+    const out = run(h, `toHattyuuData('stores', { name: '駅南店', address: '伊賀市1-1', phone: '0595-00-0000', invoiceRegistrationNumber: 'T1234567890123' })`);
+    assert.deepEqual({ ...out }, { name: '駅南店', address: '伊賀市1-1', phone: '0595-00-0000' });
+});
+
+test('登録番号は全角・空白・ハイフンを直し、T＋数字13桁だけを通す', () => {
+    const h = harness();
+    assert.equal(run(h, `normalizeInvoiceNumber('ｔ５８１０-２７４６ ７１７１９')`), 'T5810274671719');
+    assert.equal(run(h, `isValidInvoiceNumber('T5810274671719')`), true);
+    assert.equal(run(h, `isValidInvoiceNumber('')`), true);
+    assert.equal(run(h, `isValidInvoiceNumber('5810274671719')`), false);
+    assert.equal(run(h, `isValidInvoiceNumber('T581027467171')`), false);
+    assert.equal(run(h, `isValidInvoiceNumber('T58102746717199')`), false);
+});
+
+test('店舗の編集は変えた項目だけを保存対象にする', () => {
+    const h = harness();
+    const item = `{ id: 's1', name: '駅南店', address: '伊賀市1-1', phone: '0595-00-0000', hattyuuId: 'h1' }`;
+    assert.deepEqual(JSON.parse(run(h, `JSON.stringify(buildStoreEditPayload(${item}, { name: '駅南店', address: '伊賀市1-1', phone: '0595-00-0000', invoiceRegistrationNumber: '' }))`)), { payload: {} });
+    assert.deepEqual(JSON.parse(run(h, `JSON.stringify(buildStoreEditPayload(${item}, { name: '駅南店', address: '伊賀市1-1', phone: '0595-00-0000', invoiceRegistrationNumber: ' t5810274671719 ' }))`)), { payload: { invoiceRegistrationNumber: 'T5810274671719' } });
+    assert.deepEqual(JSON.parse(run(h, `JSON.stringify(buildStoreEditPayload(${item}, { name: '駅南店', address: '伊賀市2-2', phone: '0595-00-0000', invoiceRegistrationNumber: '' }))`)), { payload: { address: '伊賀市2-2' } });
+    assert.match(JSON.parse(run(h, `JSON.stringify(buildStoreEditPayload(${item}, { name: '駅南店', address: '', phone: '', invoiceRegistrationNumber: 'T123' }))`)).error, /数字13桁/);
+    assert.match(JSON.parse(run(h, `JSON.stringify(buildStoreEditPayload(${item}, { name: ' ', address: '', phone: '', invoiceRegistrationNumber: '' }))`)).error, /店舗名/);
+});
+
+test('住所が無い店舗の名前だけを直しても、住所・電話番号を空で上書きしない', () => {
+    const h = harness();
+    const out = JSON.parse(run(h, `JSON.stringify(buildStoreEditPayload({ id: 's2', name: '本部', hattyuuId: 'h2' }, { name: '本部（新）', address: '', phone: '', invoiceRegistrationNumber: '' }))`));
+    assert.deepEqual(out, { payload: { name: '本部（新）' } });
+});
+
+test('店舗の住所を直すと発注側の住所だけが変わり、登録番号だけの変更では発注側は変わらない', async () => {
+    const h = harness({
+        nc: { stores: { s1: { name: '駅南店', address: '伊賀市1-1', phone: '0595-00-0000', hattyuuId: 'h1' } } },
+        hattyuu: { stores: { h1: { name: '駅南店', address: '伊賀市1-1', phone: '0595-00-0000', extra: '発注側だけの項目' } } },
+    });
+    const item = `{ id: 's1', name: '駅南店', address: '伊賀市1-1', phone: '0595-00-0000', hattyuuId: 'h1' }`;
+    await run(h, `hattyuuUpdate('stores', ${item}, buildStoreEditPayload(${item}, { name: '駅南店', address: '伊賀市2-2', phone: '0595-00-0000', invoiceRegistrationNumber: 'T5810274671719' }).payload)`);
+    assert.deepEqual(h.all('hattyuu', 'stores'), [{ id: 'h1', name: '駅南店', address: '伊賀市2-2', phone: '0595-00-0000', extra: '発注側だけの項目' }]);
+    const onlyNumber = run(h, `Object.keys(toHattyuuData('stores', buildStoreEditPayload(${item}, { name: '駅南店', address: '伊賀市1-1', phone: '0595-00-0000', invoiceRegistrationNumber: 'T5810274671719' }).payload)).length`);
+    assert.equal(onlyNumber, 0);
+});
+
+// 編集画面（openEditModal）を、覚えのある要素だけを持つ簡易 DOM の上で実際に動かす
+function withEditModal(h) {
+    const elements = {};
+    const el = (id) => (elements[id] ??= {
+        id, innerHTML: '', value: '', textContent: '', disabled: false,
+        classList: { add() {}, remove() {} },
+        querySelector: () => ({ classList: { add() {}, remove() {} } }),
+        querySelectorAll: () => [], addEventListener() {},
+    });
+    const form = { values: {}, querySelector: () => null, querySelectorAll: () => [] };
+    elements['dynamic-edit-form'] = form;
+    h.context.document = {
+        getElementById: el,
+        querySelectorAll: () => [],
+        addEventListener() {},
+        createElement: () => {
+            let text = '';
+            return { set textContent(v) { text = String(v); }, get innerHTML() { return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); } };
+        },
+    };
+    h.context.FormData = class { constructor(f) { this.f = f; } forEach(fn) { Object.entries(this.f.values).forEach(([k, v]) => fn(v, k)); } };
+    return { elements, form, save: () => elements['save-edit-btn'].onclick() };
+}
+
+test('店舗の編集画面に住所・電話番号・登録番号の欄が出て、今の値が入っている', async () => {
+    const h = harness({ nc: { stores: { s1: { name: '駅南店', address: '伊賀市1-1', phone: '0595-00-0000', hattyuuId: 'h1' } } } });
+    const ui = withEditModal(h);
+    run(h, `masterCache = { stores: [{ id: 's1', name: '駅南店', address: '伊賀市1-1', phone: '0595-00-0000', hattyuuId: 'h1' }] };`);
+    await run(h, `openEditModal('stores', 's1')`);
+    const html = ui.elements['edit-modal-content'].innerHTML;
+    assert.match(html, /name="name" value="駅南店"/);
+    assert.match(html, /住所[\s\S]*name="address" value="伊賀市1-1"/);
+    assert.match(html, /電話番号[\s\S]*name="phone" value="0595-00-0000"/);
+    assert.match(html, /インボイスの登録番号[\s\S]*name="invoiceRegistrationNumber" value=""/);
+    assert.match(html, /type="text" name="invoiceRegistrationNumber"/);
+});
+
+test('店舗の編集画面から登録番号を保存すると、ニューチェック側にだけ入る', async () => {
+    const store = { name: '駅南店', address: '伊賀市1-1', phone: '0595-00-0000', hattyuuId: 'h1' };
+    const h = harness({ nc: { stores: { s1: { ...store } } }, hattyuu: { stores: { h1: { name: '駅南店', address: '伊賀市1-1', phone: '0595-00-0000' } } } });
+    const ui = withEditModal(h);
+    run(h, `masterCache = { stores: [${JSON.stringify({ id: 's1', ...store })}] };`);
+    await run(h, `openEditModal('stores', 's1')`);
+    ui.form.values = { name: '駅南店', address: '伊賀市1-1', phone: '0595-00-0000', invoiceRegistrationNumber: 'Ｔ5810274671719' };
+    await ui.save();
+    assert.deepEqual(h.all('nc', 'stores'), [{ id: 's1', ...store, invoiceRegistrationNumber: 'T5810274671719' }]);
+    assert.deepEqual(h.all('hattyuu', 'stores'), [{ id: 'h1', name: '駅南店', address: '伊賀市1-1', phone: '0595-00-0000' }]);
+    assert.deepEqual(h.alerts, []);
+});
+
+test('店舗の編集画面から住所を直すと両方に入り、誤った登録番号は保存しない', async () => {
+    const store = { name: '駅南店', address: '伊賀市1-1', phone: '0595-00-0000', hattyuuId: 'h1' };
+    const h = harness({ nc: { stores: { s1: { ...store } } }, hattyuu: { stores: { h1: { name: '駅南店', address: '伊賀市1-1', phone: '0595-00-0000' } } } });
+    const ui = withEditModal(h);
+    run(h, `masterCache = { stores: [${JSON.stringify({ id: 's1', ...store })}] };`);
+    await run(h, `openEditModal('stores', 's1')`);
+    ui.form.values = { name: '駅南店', address: '伊賀市2-2', phone: '0595-00-0000', invoiceRegistrationNumber: 'T12345' };
+    await ui.save();
+    assert.equal(h.alerts.length, 1);
+    assert.match(h.alerts[0], /数字13桁/);
+    assert.deepEqual(h.all('nc', 'stores'), [{ id: 's1', ...store }]);
+    ui.form.values = { name: '駅南店', address: '伊賀市2-2', phone: '0595-00-0000', invoiceRegistrationNumber: '' };
+    await ui.save();
+    assert.deepEqual(h.all('nc', 'stores'), [{ id: 's1', ...store, address: '伊賀市2-2' }]);
+    assert.deepEqual(h.all('hattyuu', 'stores'), [{ id: 'h1', name: '駅南店', address: '伊賀市2-2', phone: '0595-00-0000' }]);
+});
+
+test('取引業者の編集画面から登録番号を保存できる（誤った形は止める）', async () => {
+    const h = harness({ nc: { genkin_vendors: { v1: { id: 'v1', name: '稲田農園' } } } });
+    const ui = withEditModal(h);
+    run(h, `collections.genkin_vendors = collection(db, 'genkin_vendors'); masterCache = { genkin_vendors: [{ id: 'v1', name: '稲田農園' }] };`);
+    await run(h, `openEditModal('genkin_vendors', 'v1')`);
+    assert.match(ui.elements['edit-modal-content'].innerHTML, /name="invoiceRegistrationNumber"/);
+    ui.form.values = { name: '稲田農園', phone: '', address: '', invoiceRegistrationNumber: '5810183033234', note: '' };
+    await ui.save();
+    assert.equal(h.alerts.length, 1);
+    ui.form.values = { name: '稲田農園', phone: '', address: '', invoiceRegistrationNumber: 't5810183033234', note: '' };
+    await ui.save();
+    assert.deepEqual(h.all('nc', 'genkin_vendors'), [{ id: 'v1', name: '稲田農園', invoiceRegistrationNumber: 'T5810183033234' }]);
+});
