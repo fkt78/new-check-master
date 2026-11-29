@@ -20,7 +20,7 @@ const HEAD = ['', 'No.', '更新用コード', '従業員番号', '続柄', '生
 
 function row(o) {
     return ['', 1, 'code', o.no, o.rel ?? '本人', o.birth ?? '1990/01/02', o.last, o.first, o.lastKana ?? 'ヤマダ', o.firstKana ?? 'ハナ',
-        o.postal ?? '518-0000', '三重県', '伊賀市', o.street ?? '平野1-2', '', o.phone ?? '090-0000-0000', o.mail ?? 'a@example.com',
+        o.postal ?? '518-0000', '三重県', '伊賀市', o.street ?? '平野1-2', '', o.phone ?? '090-0000-0000', o.mail ?? '',
         o.status ?? '', o.period ?? '', o.hire ?? '2020/04/01', o.place ?? '', o.retire ?? '', o.payType ?? '時間給', o.pay ?? 1143, '家族の姓'];
 }
 const sheet = (...people) => [['@token', 'Ver.16'], ['', '共通項目'], HEAD, ['', '', '編集不可'], row({ no: '99-9999', last: '日本', first: '太郎' }), ...people.map(row)];
@@ -35,7 +35,7 @@ test('日付を YYYY-MM-DD にそろえる', () => {
 
 test('見本の行と扶養家族の行を除き、見出しは最初の列を使う', () => {
     const { people, error } = osParseRows(sheet(
-        { no: '1001', last: '山田', first: '花' },
+        { no: '1001', last: '山田', first: '花', mail: 'a@example.com' },
         { no: '1001', last: '山田', first: '太', rel: '子' },
         { no: 1002, last: '佐藤', first: '実', retire: 46341, pay: '1200' }));
     assert.equal(error, '');
@@ -145,4 +145,24 @@ test('在職者だけのファイルは hasRetirees が false になる', () => 
     const plan = osBuildPlan({ people, employees: [] });
     assert.equal(plan.hasRetirees, false);
     assert.equal(plan.activeCount, 1);
+});
+
+test('メールは在職者だけ、オフィスステーションに入っていて違うときに変更として出す', () => {
+    const { people } = osParseRows(sheet(
+        { no: '1001', last: '山田', first: '花', mail: 'new@example.com' },              // 変わった
+        { no: '1002', last: '佐藤', first: '実', mail: 'Same@Example.com' },             // 大文字小文字だけ違う
+        { no: '1003', last: '鈴木', first: '学' },                                        // OS が空欄なら消さない
+        { no: '1004', last: '高橋', first: '愛', mail: 'x@example.com', retire: '2026/11/01' })); // 退職者は見ない
+    const plan = osBuildPlan({
+        people,
+        employees: [
+            { id: 'a', employeeId: '1001', hourly_wage: 1143, email: 'old@softbank.jp' },
+            { id: 'b', employeeId: '1002', hourly_wage: 1143, email: 'same@example.com' },
+            { id: 'c', employeeId: '1003', hourly_wage: 1143, email: 'keep@example.com' },
+            { id: 'd', employeeId: '1004', hourly_wage: 1143, email: 'y@example.com', retirementDate: '2026-11-01' },
+        ],
+    });
+    assert.deepEqual(plain(plan.changes.map(c => [c.id, c.fields.map(f => [f.key, f.before, f.after])])), [
+        ['a', [['email', 'old@softbank.jp', 'new@example.com']]],
+    ]);
 });

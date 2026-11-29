@@ -605,8 +605,8 @@
         };
 
         // 画面に表示するバージョン。公開する変更を入れるたびに、ここの番号と日付を上げる。
-        const APP_VERSION = '1.6.0';
-        const APP_VERSION_DATE = '2026-11-28';
+        const APP_VERSION = '1.7.0';
+        const APP_VERSION_DATE = '2026-11-29';
 
         function showAppVersion() {
             const label = `${APP_VERSION}（${APP_VERSION_DATE}）`;
@@ -1125,6 +1125,11 @@
                 if (!p.retirementDate && p.payType === '時間給' && p.payAmount !== null) {
                     const cur = emp.hourly_wage === '' || emp.hourly_wage === null || emp.hourly_wage === undefined ? null : Number(emp.hourly_wage);
                     if (cur !== p.payAmount) fields.push({ key: 'hourly_wage', label: '時給', before: cur === null ? '（空欄）' : `${cur}円`, after: `${p.payAmount}円`, value: p.payAmount });
+                }
+                // メールは在職者だけ。オフィスステーション側が空欄なら、マスターの値は消さない
+                const osMail = osText(p.email);
+                if (!p.retirementDate && osMail && osMail.toLowerCase() !== osText(emp.email).toLowerCase()) {
+                    fields.push({ key: 'email', label: 'メール', before: osText(emp.email) || '（空欄）', after: osMail, value: osMail });
                 }
                 if (p.retirementDate && masterRet && p.retirementDate !== masterRet) {
                     fields.push({ key: 'retirementDate', label: '退職日', before: masterRet, after: p.retirementDate, value: p.retirementDate });
